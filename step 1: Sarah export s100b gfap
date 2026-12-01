@@ -103,7 +103,7 @@ PIXEL_SIZE_UM = 0.137
 
 // true = rename each annotation inside QuPath to "<slide name>_<annotation name>"
 // (the old script did this).  The exported files get that name either way.
-RENAME_ANNOTATIONS_IN_QUPATH = true
+RENAME_ANNOTATIONS_IN_QUPATH = false
 
 // Name of the sub-folder for the exported TIFFs (must be the same in Part 2).
 EXPORT_SUBFOLDER = "Multichannel TIFFs"
@@ -168,18 +168,22 @@ def exportAnnotations() {
     for (annotation in annotations) {
         counter++
 
-        // ---- build the name "<slide>_<annotation>" ----
+        // ---- build the name "<slide>_<class>_<annotation>" ----
+
+        // Get the original annotation name without changing it in QuPath
         def annotationName = annotation.getName()
+
         if (annotationName == null || annotationName.trim().isEmpty()) {
-            annotationName = "Annotation" + counter              // annotation was never named
+            annotationName = "Annotation" + counter
         }
-        def fullName = annotationName
-        if (!annotationName.startsWith(slideName + "_")) {       // do not add the slide name twice
-            fullName = slideName + "_" + annotationName          //   when the script is re-run
-        }
-        if (RENAME_ANNOTATIONS_IN_QUPATH) {
-            annotation.setName(fullName)
-        }
+
+        // Get the annotation class (if one has been assigned)
+        def pathClass = annotation.getPathClass()
+        def className = (pathClass != null) ? pathClass.getName() : "Unclassified"
+
+        // Build the export filename using slide, class, and annotation name
+        def fullName = slideName + "_" + className + "_" + annotationName
+
 
         // ---- make it a legal, unique file name ----
         def fileName = fullName.replaceAll('[\\\\/:*?"<>|]', "_")   // characters Windows forbids
