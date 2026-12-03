@@ -3,7 +3,7 @@ import qupath.lib.common.GeneralTools
 
 // ================= USER SETTINGS =================
 
-def outputDir = "E:/VA Chronic stress GluN1 + psd95 staining/Multichannel TIFF Export"
+def outputDir = "E:/red/tiff"
 
 // =================================================
 
@@ -36,7 +36,7 @@ for (entry in entries) {
 
         def outputPath = buildFilePath(
             outputDir,
-            imageName + ".ome.tif"
+            imageName + ".tif"
         )
 
         println "Exporting: ${imageName}"
