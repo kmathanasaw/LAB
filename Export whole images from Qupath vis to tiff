@@ -1,0 +1,61 @@
+import qupath.lib.images.writers.ImageWriterTools
+import qupath.lib.common.GeneralTools
+
+// ================= USER SETTINGS =================
+
+def outputDir = "E:/VA Chronic stress GluN1 + psd95 staining/Multichannel TIFF Export"
+
+// =================================================
+
+mkdirs(outputDir)
+
+def project = getProject()
+
+if (project == null) {
+    println "ERROR: Open a QuPath project first."
+    return
+}
+
+def entries = project.getImageList()
+
+println "Exporting ${entries.size()} images..."
+
+int success = 0
+int failed = 0
+
+for (entry in entries) {
+
+    try {
+
+        def imageData = entry.readImageData()
+        def server = imageData.getServer()
+
+        def imageName = GeneralTools.getNameWithoutExtension(
+            server.getMetadata().getName()
+        )
+
+        def outputPath = buildFilePath(
+            outputDir,
+            imageName + ".ome.tif"
+        )
+
+        println "Exporting: ${imageName}"
+
+        ImageWriterTools.writeImage(server, outputPath)
+
+        success++
+
+    } catch (Exception e) {
+
+        println "FAILED: ${entry.getImageName()}"
+        println e.getMessage()
+
+        failed++
+    }
+}
+
+println "=================================="
+println "Export complete!"
+println "Successful: ${success}"
+println "Failed: ${failed}"
+println "Output: ${outputDir}"
