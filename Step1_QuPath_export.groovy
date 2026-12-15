@@ -103,7 +103,7 @@ PIXEL_SIZE_UM = 0.137
 
 // true = rename each annotation inside QuPath to "<slide name>_<annotation name>"
 // (the old script did this).  The exported files get that name either way.
-RENAME_ANNOTATIONS_IN_QUPATH = true
+RENAME_ANNOTATIONS_IN_QUPATH = false
 
 // Name of the sub-folder for the exported TIFFs (must be the same in Part 2).
 EXPORT_SUBFOLDER = "Multichannel TIFFs"
