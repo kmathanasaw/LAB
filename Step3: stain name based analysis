@@ -1,0 +1,1204 @@
+ /*
+ * STEP 3 - ANALYZE MANUALLY CORRECTED CHANNEL IMAGES
+ *
+ * This version identifies stains from the END of each filename.
+ *
+ * Examples:
+ * Animal1_CA1_GluN1.tif  -> GluN1 settings
+ * Animal1_CA1_PSD95.tif  -> PSD95 settings
+ * Animal1_CA1_DAPI.tif   -> DAPI settings
+ * Animal1_CA1_TRITC.tif  -> TRITC settings
+ *
+ * The script does NOT use channel numbers to determine stain identity.
+ *
+ * WORKFLOW:
+ * 1. Step 1: Export regional multichannel TIFFs from QuPath.
+ * 2. Step 2: Split all channels into individual images.
+ * 3. Manually identify and rename images in Fiji.
+ * 4. Save corrected images in ready_for_analysis.
+ * 5. Run this script.
+ *
+ * OUTPUT:
+ * Each stain receives its own:
+ *   bgsub/
+ *   thresh/
+ *   Measurements.csv
+ *
+ * The script searches all folders named ready_for_analysis.
+ */
+
+// ============================================================================
+// IMPORTS
+// ============================================================================
+
+import ij.IJ
+import ij.ImagePlus
+import ij.gui.Roi
+import ij.io.RoiDecoder
+import ij.measure.Calibration
+import ij.measure.Measurements
+import ij.plugin.filter.BackgroundSubtracter
+import ij.process.ImageProcessor
+import ij.process.ImageStatistics
+
+
+// ============================================================================
+// SETTINGS
+// ============================================================================
+
+// Main project folder
+OUTPUT_FOLDER = "E:/VA Chronic stress GluN1 + psd95 staining/PFC analysis"
+
+// Pixel calibration
+PIXEL_SIZE_UM = 0.137
+
+// Measure only inside the QuPath annotation boundary
+MEASURE_INSIDE_ANNOTATION_ONLY = true
+
+// Folder names
+READY_SUBFOLDER = "ready_for_analysis"
+BGSUB_SUBFOLDER = "bgsub"
+THRESH_SUBFOLDER = "thresh"
+
+
+// ============================================================================
+// STAIN-SPECIFIC ANALYSIS SETTINGS
+// ============================================================================
+//
+// IMPORTANT:
+// The stain name must match the ending of the image filename.
+//
+// For example:
+// Animal1_CA1_GluN1.tif
+//
+// The settings below are selected based on the stain name.
+//
+// GluN1 values are retained from your previous script.
+// PSD95 values are the placeholders from your previous script.
+// DAPI and TRITC values are illustrative placeholders and must
+// be validated before analyzing those stains.
+//
+// ============================================================================
+
+STAIN_SETTINGS = [
+
+    "GluN1": [
+
+        rollingBallRadius: 190,
+        slidingParaboloid: true,
+        lightBackground: false,
+        thresholdMin: 24,
+        thresholdMax: 255
+
+    ],
+
+    "PSD95": [
+
+        rollingBallRadius: 150,
+        slidingParaboloid: true,
+        lightBackground: false,
+        thresholdMin: 25,
+        thresholdMax: 255
+
+    ],
+
+    "DAPI": [
+
+        rollingBallRadius: 150,
+        slidingParaboloid: true,
+        lightBackground: false,
+        thresholdMin: 25,
+        thresholdMax: 255
+
+    ],
+
+    "TRITC": [
+
+        rollingBallRadius: 150,
+        slidingParaboloid: true,
+        lightBackground: false,
+        thresholdMin: 25,
+        thresholdMax: 255
+
+    ]
+
+]
+
+
+// ============================================================================
+// CSV COLUMNS
+// ============================================================================
+
+CSV_HEADER = [
+
+    "Image",
+    "Channel",
+    "Region_Area_um2",
+    "Signal_Area_um2",
+    "Percent_Area",
+    "Mean_of_Signal",
+    "IntDen_of_Signal",
+    "RawIntDen_of_Signal",
+    "Mean_of_Whole_Region",
+    "Min_of_Whole_Region",
+    "Max_of_Whole_Region",
+    "Pixel_Size_um",
+    "Rolling_Ball_Radius",
+    "Threshold_Min",
+    "Threshold_Max",
+    "EightBit_Range_Used"
+
+]
+
+
+// ============================================================================
+// MAIN PROGRAM
+// ============================================================================
+
+checkSettings()
+
+println "\n============================================"
+println "STEP 3: ANALYZING CORRECTED CHANNEL IMAGES"
+println "============================================"
+
+
+// Create a results list for every recognized stain
+
+def rowsByStain = [:]
+
+STAIN_SETTINGS.keySet().each { stain ->
+
+    rowsByStain[stain] = []
+
+}
+
+
+// Find all ready_for_analysis folders
+
+File projectFolder = new File(OUTPUT_FOLDER)
+
+def allReadyFolders = findReadyFolders(projectFolder)
+
+println "\nFound " + allReadyFolders.size() +
+        " ready_for_analysis folder(s)."
+
+
+if (allReadyFolders.isEmpty()) {
+
+    println "WARNING: No ready_for_analysis folders found."
+
+}
+
+
+// Process each folder
+
+for (folder in allReadyFolders) {
+
+    println "\n--------------------------------------------"
+    println "FOLDER: " + folder.getAbsolutePath()
+    println "--------------------------------------------"
+
+    def files = listTiffs(folder)
+
+    println "Found " + files.size() + " TIFF file(s)."
+
+
+    for (file in files) {
+
+        // Ignore original backup files
+
+        if (file.getName().toLowerCase().contains("_original")) {
+            continue
+        }
+
+
+        String filename = stripTiffExtension(file.getName())
+
+
+        // Identify stain using the filename ending
+
+        String stain = identifyStain(filename)
+
+
+        // Skip files without a recognized stain
+
+        if (stain == null) {
+
+            println "SKIPPED: No recognized stain name: " +
+                    file.getName()
+
+            continue
+
+        }
+
+
+        println "\nIdentified stain: " + stain
+        println "Image: " + filename
+
+
+        // Retrieve appropriate analysis settings
+
+        Map settings = STAIN_SETTINGS[stain]
+
+
+        // Remove stain suffix to obtain original image name
+
+        String imageName = filename.substring(
+            0,
+            filename.length() - stain.length() - 1
+        )
+
+
+        // Create channel settings for the analysis functions
+
+        Map channel = [
+
+            name: stain,
+
+            rollingBallRadius: settings.rollingBallRadius,
+
+            slidingParaboloid: settings.slidingParaboloid,
+
+            lightBackground: settings.lightBackground,
+
+            thresholdMin: settings.thresholdMin,
+
+            thresholdMax: settings.thresholdMax
+
+        ]
+
+
+        // Analyze image
+
+        def row = stepB_analyzeImage(
+            file,
+            channel,
+            imageName
+        )
+
+
+        if (row != null) {
+
+            rowsByStain[stain].add(row)
+
+        }
+
+    }
+
+}
+
+
+// ============================================================================
+// WRITE ONE CSV PER STAIN
+// ============================================================================
+
+println "\n============================================"
+println "WRITING MEASUREMENT CSV FILES"
+println "============================================"
+
+
+STAIN_SETTINGS.keySet().each { stain ->
+
+    Map channel = [name: stain]
+
+    stepC_writeCsv(
+        channel,
+        rowsByStain[stain]
+    )
+
+}
+
+
+println "\n============================================"
+println "STEP 3 COMPLETE"
+println "============================================"
+
+println "Results saved in: " + OUTPUT_FOLDER
+
+
+// ============================================================================
+// IDENTIFY STAIN FROM FILENAME
+// ============================================================================
+
+def identifyStain(String filename) {
+
+    for (stain in STAIN_SETTINGS.keySet()) {
+
+        String ending = "_" + stain
+
+        if (filename.toLowerCase().endsWith(
+            ending.toLowerCase()
+        )) {
+
+            return stain
+
+        }
+
+    }
+
+    return null
+
+}
+
+
+// ============================================================================
+// FIND ALL READY_FOR_ANALYSIS FOLDERS
+// ============================================================================
+
+def findReadyFolders(File folder) {
+
+    def results = []
+
+    if (!folder.exists()) {
+        return results
+    }
+
+
+    // Stop searching once a ready folder is found
+
+    if (folder.isDirectory() &&
+        folder.getName().equalsIgnoreCase(READY_SUBFOLDER)) {
+
+        results.add(folder)
+
+        return results
+
+    }
+
+
+    if (folder.isDirectory()) {
+
+        def children = folder.listFiles()
+
+        if (children != null) {
+
+            for (child in children) {
+
+                if (child.isDirectory()) {
+
+                    results.addAll(
+                        findReadyFolders(child)
+                    )
+
+                }
+
+            }
+
+        }
+
+    }
+
+    return results
+
+}
+
+
+// ============================================================================
+// STEP B - ANALYZE ONE IMAGE
+// ============================================================================
+
+def stepB_analyzeImage(
+    File channelFile,
+    Map channel,
+    String imageName
+) {
+
+    ImagePlus image = IJ.openImage(
+        channelFile.getAbsolutePath()
+    )
+
+
+    if (image == null) {
+
+        println "ERROR: Could not open " + channelFile
+
+        return null
+
+    }
+
+
+    // Confirm image is 8-bit
+
+    if (image.getBitDepth() != 8) {
+
+        println "ERROR: " + channelFile.getName() +
+                " is not 8-bit. Skipped."
+
+        image.close()
+
+        return null
+
+    }
+
+
+    String baseName = imageName + "_" + channel.name
+
+
+    // Read optional 8-bit conversion information
+
+    def rangeUsed = readNote(
+        image,
+        "EightBitRange"
+    )
+
+
+    // ------------------------------------------------------------------------
+    // LOAD QUPath ANNOTATION ROI
+    // ------------------------------------------------------------------------
+
+    Roi region = null
+
+    if (MEASURE_INSIDE_ANNOTATION_ONLY) {
+
+        region = findAnnotationRoi(
+            channelFile,
+            imageName
+        )
+
+        if (region == null) {
+
+            println "WARNING: No matching annotation ROI found for " +
+                    channelFile.getName()
+
+            println "The full image will be measured."
+
+        }
+
+    }
+
+
+    // ------------------------------------------------------------------------
+    // SET SCALE
+    // ------------------------------------------------------------------------
+
+    double pixelSize = PIXEL_SIZE_UM
+
+    Calibration scale = image.getCalibration()
+
+    scale.pixelWidth = pixelSize
+    scale.pixelHeight = pixelSize
+
+    scale.setUnit("um")
+
+
+    println "SCALE CHECK: 1 pixel = " +
+            pixelSize + " um"
+
+
+    // ------------------------------------------------------------------------
+    // BACKGROUND SUBTRACTION
+    // ------------------------------------------------------------------------
+
+    ImageProcessor pixels = image.getProcessor()
+
+
+    new BackgroundSubtracter().rollingBallBackground(
+
+        pixels,
+
+        (double) channel.rollingBallRadius,
+
+        false,                              // Subtract background
+
+        (boolean) channel.lightBackground,
+
+        (boolean) channel.slidingParaboloid,
+
+        true,                               // Smooth first
+
+        true                                // Correct corners
+
+    )
+
+
+    // Apply annotation ROI
+
+    image.setRoi(region)
+
+
+    // Save background-subtracted image
+
+    saveTiff(
+
+        image,
+
+        new File(
+
+            new File(
+                channelFolder(channel),
+                BGSUB_SUBFOLDER
+            ),
+
+            baseName + "_bgsub.tif"
+
+        )
+
+    )
+
+
+    // ------------------------------------------------------------------------
+    // THRESHOLDING
+    // ------------------------------------------------------------------------
+
+    int lowest = channel.thresholdMin
+
+    int highest = channel.thresholdMax
+
+
+    int[] lookup = new int[256]
+
+
+    for (int v = 0; v < 256; v++) {
+
+        lookup[v] = (
+            v >= lowest && v <= highest
+        ) ? 255 : 0
+
+    }
+
+
+    ImageProcessor maskPixels = pixels.duplicate()
+
+    maskPixels.resetRoi()
+
+    maskPixels.applyTable(lookup)
+
+
+    ImagePlus maskImage = new ImagePlus(
+        baseName + "_thresh",
+        maskPixels
+    )
+
+
+    maskImage.setCalibration(scale)
+
+    maskImage.setRoi(region)
+
+
+    // Save threshold image
+
+    saveTiff(
+
+        maskImage,
+
+        new File(
+
+            new File(
+                channelFolder(channel),
+                THRESH_SUBFOLDER
+            ),
+
+            baseName + "_thresh.tif"
+
+        )
+
+    )
+
+
+    maskImage.close()
+
+
+    // ------------------------------------------------------------------------
+    // MEASURE WHOLE REGION
+    // ------------------------------------------------------------------------
+
+    pixels.resetThreshold()
+
+
+    if (region != null) {
+
+        pixels.setRoi(region)
+
+    } else {
+
+        pixels.resetRoi()
+
+    }
+
+
+    ImageStatistics whole = ImageStatistics.getStatistics(
+
+        pixels,
+
+        Measurements.AREA |
+        Measurements.MEAN |
+        Measurements.MIN_MAX,
+
+        scale
+
+    )
+
+
+    // ------------------------------------------------------------------------
+    // MEASURE THRESHOLDED SIGNAL
+    // ------------------------------------------------------------------------
+
+    pixels.setThreshold(
+
+        (double) lowest,
+
+        (double) highest,
+
+        ImageProcessor.NO_LUT_UPDATE
+
+    )
+
+
+    ImageStatistics signal = ImageStatistics.getStatistics(
+
+        pixels,
+
+        Measurements.AREA |
+        Measurements.MEAN |
+        Measurements.LIMIT,
+
+        scale
+
+    )
+
+
+    // ------------------------------------------------------------------------
+    // CALCULATE MEASUREMENTS
+    // ------------------------------------------------------------------------
+
+    double signalMean = signal.pixelCount > 0 ?
+                        signal.mean : 0
+
+    double signalArea = signal.pixelCount > 0 ?
+                        signal.area : 0
+
+    double percentArea = whole.pixelCount > 0 ?
+        100.0 * signal.pixelCount / whole.pixelCount : 0
+
+
+    double integratedDensity = signalArea * signalMean
+
+    double rawIntegratedDensity =
+        signal.pixelCount * signalMean
+
+
+    println "ANALYZED: " + baseName
+
+    println String.format(
+        Locale.US,
+        "Percent Area = %.3f%%",
+        percentArea
+    )
+
+
+    image.close()
+
+
+    // ------------------------------------------------------------------------
+    // RETURN CSV ROW
+    // ------------------------------------------------------------------------
+
+    return [
+
+        imageName,
+
+        channel.name,
+
+        whole.area,
+
+        signalArea,
+
+        percentArea,
+
+        signalMean,
+
+        integratedDensity,
+
+        rawIntegratedDensity,
+
+        whole.mean,
+
+        whole.min,
+
+        whole.max,
+
+        pixelSize,
+
+        channel.rollingBallRadius,
+
+        lowest,
+
+        highest,
+
+        rangeUsed
+
+    ]
+
+}
+
+
+// ============================================================================
+// FIND QU PATH ANNOTATION ROI
+// ============================================================================
+//
+// First looks for an exact filename match:
+// Animal1_CA1_GluN1_annotation.roi
+//
+// If the TIFF was renamed but the original Step 2 ROI was not,
+// searches for a unique matching ROI beginning with the image name.
+// For example:
+// Animal1_CA1_Channel_1_annotation.roi
+//
+// ============================================================================
+
+def findAnnotationRoi(
+    File channelFile,
+    String imageName
+) {
+
+    File readyFolder = channelFile.getParentFile()
+
+
+    // First try exact matching filename
+
+    File exactRoi = new File(
+
+        readyFolder,
+
+        stripTiffExtension(channelFile.getName()) +
+        "_annotation.roi"
+
+    )
+
+
+    if (exactRoi.exists()) {
+
+        return new RoiDecoder(
+            exactRoi.getAbsolutePath()
+        ).getRoi()
+
+    }
+
+
+    // If renamed, look for the original Step 2 ROI filename
+
+    def roiFiles = readyFolder.listFiles()
+
+
+    if (roiFiles == null) {
+        return null
+    }
+
+
+    def candidates = roiFiles.findAll { candidate ->
+
+        candidate.isFile() &&
+
+        candidate.getName().toLowerCase().endsWith(
+            "_annotation.roi"
+        ) &&
+
+        candidate.getName().toLowerCase().startsWith(
+            (imageName + "_").toLowerCase()
+        )
+
+    }
+
+
+    if (candidates.size() == 1) {
+
+        println "Using original annotation ROI: " +
+                candidates[0].getName()
+
+        return new RoiDecoder(
+            candidates[0].getAbsolutePath()
+        ).getRoi()
+
+    }
+
+
+    if (candidates.size() > 1) {
+
+        println "WARNING: Multiple possible annotation ROIs found for " +
+                channelFile.getName()
+
+    }
+
+
+    return null
+
+}
+
+
+// ============================================================================
+// STEP C - WRITE / UPDATE CSV
+// ============================================================================
+
+def stepC_writeCsv(
+    Map channel,
+    List newRows
+) {
+
+    if (newRows.isEmpty()) {
+
+        println "No new measurements for " + channel.name
+
+        return
+
+    }
+
+
+    File outputFolder = channelFolder(channel)
+
+    outputFolder.mkdirs()
+
+
+    File csvFile = new File(
+
+        outputFolder,
+
+        channel.name + "_Measurements.csv"
+
+    )
+
+
+    String headerLine = CSV_HEADER.join(",")
+
+
+    def newNames = newRows.collect {
+
+        csvCell(it[0])
+
+    } as Set
+
+
+    try {
+
+        def keptLines = []
+
+
+        if (csvFile.exists()) {
+
+            def oldLines = csvFile.readLines("UTF-8")
+                .findAll { !it.trim().isEmpty() }
+
+
+            if (!oldLines.isEmpty() &&
+                oldLines[0] == headerLine) {
+
+                // Replace previously analyzed images,
+                // while retaining other existing measurements.
+
+                keptLines = oldLines.drop(1).findAll { line ->
+
+                    !newNames.any { name ->
+
+                        line.startsWith(name + ",")
+
+                    }
+
+                }
+
+            }
+
+            else if (!oldLines.isEmpty()) {
+
+                // Preserve old CSV if its columns differ.
+
+                File backup = new File(
+
+                    outputFolder,
+
+                    channel.name +
+                    "_Measurements_old_" +
+                    System.currentTimeMillis() +
+                    ".csv"
+
+                )
+
+
+                csvFile.renameTo(backup)
+
+
+                println "Old CSV backed up as: " +
+                        backup.getName()
+
+            }
+
+        }
+
+
+        def allLines =
+
+            [headerLine] +
+
+            keptLines +
+
+            newRows.collect { row ->
+
+                row.collect { value ->
+
+                    csvCell(value)
+
+                }.join(",")
+
+            }
+
+
+        csvFile.setText(
+
+            allLines.join(System.lineSeparator()) +
+            System.lineSeparator(),
+
+            "UTF-8"
+
+        )
+
+
+        println "CSV written: " + csvFile
+
+        println "Total rows: " + (allLines.size() - 1)
+
+    }
+
+    catch (IOException problem) {
+
+        println "ERROR writing CSV: " +
+                problem.getMessage()
+
+    }
+
+}
+
+
+// ============================================================================
+// CHECK SETTINGS
+// ============================================================================
+
+def checkSettings() {
+
+    for (stain in STAIN_SETTINGS.keySet()) {
+
+        def settings = STAIN_SETTINGS[stain]
+
+
+        for (key in [
+
+            "rollingBallRadius",
+            "slidingParaboloid",
+            "lightBackground",
+            "thresholdMin",
+            "thresholdMax"
+
+        ]) {
+
+            if (settings[key] == null) {
+
+                throw new IllegalArgumentException(
+
+                    "Missing setting: " + key +
+                    " for " + stain
+
+                )
+
+            }
+
+        }
+
+
+        if (settings.thresholdMin < 0 ||
+
+            settings.thresholdMax > 255 ||
+
+            settings.thresholdMin > settings.thresholdMax) {
+
+            throw new IllegalArgumentException(
+
+                "Invalid threshold settings for " + stain
+
+            )
+
+        }
+
+
+        if (settings.rollingBallRadius <= 0) {
+
+            throw new IllegalArgumentException(
+
+                "Rolling ball radius must be positive for " + stain
+
+            )
+
+        }
+
+    }
+
+
+    if (!(PIXEL_SIZE_UM > 0)) {
+
+        throw new IllegalArgumentException(
+
+            "PIXEL_SIZE_UM must be greater than zero."
+
+        )
+
+    }
+
+}
+
+
+// ============================================================================
+// SHARED HELPERS
+// ============================================================================
+
+// Output folder for each stain
+
+def channelFolder(Map channel) {
+
+    return new File(
+        OUTPUT_FOLDER,
+        channel.name
+    )
+
+}
+
+
+// List all TIFF files in one folder
+
+def listTiffs(File folder) {
+
+    def files = folder.listFiles()
+
+    if (files == null) return []
+
+
+    return files.findAll {
+
+        it.isFile() &&
+
+        (
+
+            it.getName().toLowerCase().endsWith(".tif") ||
+
+            it.getName().toLowerCase().endsWith(".tiff")
+
+        )
+
+    }.sort {
+
+        it.getName()
+
+    }
+
+}
+
+
+// Remove TIFF extension
+
+def stripTiffExtension(String name) {
+
+    return name.replaceAll(
+        /(?i)\.tiff?$/,
+        ""
+    )
+
+}
+
+
+// Save TIFF
+
+def saveTiff(
+    ImagePlus image,
+    File file
+) {
+
+    file.getParentFile().mkdirs()
+
+    IJ.saveAsTiff(
+        image,
+        file.getAbsolutePath()
+    )
+
+
+    if (!file.exists()) {
+
+        println "ERROR: Could not save " + file
+
+        return false
+
+    }
+
+
+    return true
+
+}
+
+
+// Read image metadata note
+
+def readNote(
+    ImagePlus image,
+    String key
+) {
+
+    def note = image.getProperty("Info")
+
+
+    if (note == null) {
+
+        return "unknown"
+
+    }
+
+
+    for (line in note.toString().readLines()) {
+
+        if (line.startsWith(key + "=")) {
+
+            return line.substring(
+                key.length() + 1
+            )
+
+        }
+
+    }
+
+
+    return "unknown"
+
+}
+
+
+// Format CSV values
+
+def csvCell(Object value) {
+
+    if (value instanceof Integer ||
+        value instanceof Long) {
+
+        return value.toString()
+
+    }
+
+
+    if (value instanceof Number) {
+
+        return String.format(
+            Locale.US,
+            "%.4f",
+            value.doubleValue()
+        )
+
+    }
+
+
+    def text = value.toString()
+
+
+    return (
+
+        text.contains(",") ||
+        text.contains('"')
+
+    ) ?
+
+        '"' + text.replace('"', '""') + '"' :
+
+        text
+
+}
