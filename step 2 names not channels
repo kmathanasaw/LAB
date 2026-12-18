@@ -1,33 +1,34 @@
-
 /*
- * STEP 2 - SPLIT MULTICHANNEL TIFFS INTO INDIVIDUAL STAIN CHANNELS
+ * STEP 2 - SPLIT MULTICHANNEL TIFFS BY STAIN
  *
- * Automatically reads the stain order from each subfolder name.
+ * Reads stain order from each input subfolder.
  *
  * Example:
- *   TRITC, FITC, DAPI
- *       Channel 1 = TRITC
- *       Channel 2 = FITC
- *       Channel 3 = DAPI
+ * DAPI, FITC, TRITC
+ *   Channel 1 = DAPI
+ *   Channel 2 = FITC
+ *   Channel 3 = TRITC
  *
- * Output inside each channel-order folder:
+ * OUTPUT:
+ * HIPPO analysis/
+ *   Split by Stain/
+ *     DAPI/
+ *       original/
+ *       ready_for_analysis/
+ *     FITC/
+ *       original/
+ *       ready_for_analysis/
+ *     TRITC/
+ *       original/
+ *       ready_for_analysis/
  *
- *   original/
- *       Animal1_TRITC_original.tif
- *       Animal1_FITC_original.tif
- *       Animal1_DAPI_original.tif
+ * original:
+ *   Preserves extracted channel pixel data and bit depth.
  *
- *   ready_for_analysis/
- *       Animal1_TRITC.tif
- *       Animal1_FITC.tif
- *       Animal1_DAPI.tif
- *       Animal1_TRITC_annotation.roi
- *       ...
+ * ready_for_analysis:
+ *   Separate 8-bit grayscale working copies.
  *
- * Original copies retain their original bit depth.
- * Working copies are converted to 8-bit grayscale.
- *
- * Run after Step 1 has exported the multichannel TIFFs.
+ * QuPath annotation ROIs are saved with the working copies.
  */
 
 
@@ -45,8 +46,11 @@ import ij.process.ImageProcessor
 // Main project folder
 OUTPUT_FOLDER = "E:/VA Chronic stress GluN1 + psd95 staining/HIPPO analysis"
 
-// Folder containing the channel-order subfolders
+// Folder containing channel-order subfolders
 EXPORT_SUBFOLDER = "Multichannel TIFFs"
+
+// New output folder for stain-organized images
+STAIN_OUTPUT_FOLDER = "Split by Stain"
 
 ORIGINAL_SUBFOLDER = "original"
 READY_SUBFOLDER = "ready_for_analysis"
@@ -69,62 +73,51 @@ if (!exportFolder.exists() || !exportFolder.isDirectory()) {
     )
 }
 
-// Find all channel-order subfolders
 def orderFolders = exportFolder.listFiles()?.findAll {
     it.isDirectory()
 }?.sort { it.getName() } ?: []
 
-println "\n===== STEP 2: AUTOMATIC CHANNEL SPLITTING ====="
+println "\n===== STEP 2: SPLITTING IMAGES BY STAIN ====="
 println "Found ${orderFolders.size()} channel-order folder(s)."
 
 if (orderFolders.isEmpty()) {
-    println "No subfolders found. Check EXPORT_SUBFOLDER."
+    println "No channel-order folders found."
 }
 
-// Process each channel-order folder
 for (orderFolder in orderFolders) {
 
-    // Read stain names from the folder name.
-    // Comma-separated names determine channel order.
+    // Read stain names from the folder name
     def stainNames = orderFolder.getName()
         .split(/\s*,\s*/)
         .collect { it.trim() }
         .findAll { !it.isEmpty() }
 
     println "\n----------------------------------------"
-    println "Folder: " + orderFolder.getName()
-    println "Channel order: " + stainNames
+    println "Input folder: " + orderFolder.getName()
+    println "Stain order: " + stainNames
 
     if (stainNames.isEmpty()) {
-        println "WARNING: No stain names found. Skipping folder."
+        println "WARNING: No stain names found. Skipping."
         continue
     }
 
-    // Find TIFFs directly inside this folder.
     def tiffFiles = listTiffs(orderFolder)
 
     println "Found ${tiffFiles.size()} TIFF file(s)."
 
-    if (tiffFiles.isEmpty()) {
-        println "No TIFFs found in this folder."
-        continue
-    }
-
-    // Split every TIFF using this folder's stain order.
     for (tiff in tiffFiles) {
-        splitOneTiff(tiff, orderFolder, stainNames)
+        splitOneTiff(tiff, stainNames)
     }
 }
 
 println "\n===== STEP 2 COMPLETE ====="
-println "Split images saved inside their respective channel-order folders."
-println "Working copies are in ready_for_analysis."
-
+println "Output location: " +
+    new File(OUTPUT_FOLDER, STAIN_OUTPUT_FOLDER)
 
 
 // ---------------- SPLIT ONE TIFF ----------------
 
-def splitOneTiff(File tiffFile, File orderFolder, List stainNames) {
+def splitOneTiff(File tiffFile, List stainNames) {
 
     def imageName = stripTiffExtension(tiffFile.getName())
 
@@ -139,26 +132,32 @@ def splitOneTiff(File tiffFile, File orderFolder, List stainNames) {
 
     try {
 
-        // Preserve QuPath annotation boundary, if present.
+        // Find QuPath annotation
         Roi outline = findAnnotationOutline(image, imageName)
 
         boolean isColourPhoto = (image.getBitDepth() == 24)
+
         int channelCount = isColourPhoto ? 3 : image.getNChannels()
 
         if (stainNames.size() != channelCount) {
-            println "WARNING: Folder specifies ${stainNames.size()} stain(s), " +
-                    "but image contains ${channelCount} channel(s)."
+            println "WARNING: Folder contains ${stainNames.size()} stain names, " +
+                    "but image contains ${channelCount} channels."
         }
+
+        int channelsToProcess = Math.min(
+            channelCount,
+            stainNames.size()
+        )
 
         // ---------------- PROCESS CHANNELS ----------------
 
         for (int channelNumber = 1;
-             channelNumber <= Math.min(channelCount, stainNames.size());
+             channelNumber <= channelsToProcess;
              channelNumber++) {
 
             String stainName = stainNames[channelNumber - 1]
 
-            println "   Extracting Channel ${channelNumber}: ${stainName}"
+            println "   Channel ${channelNumber} = ${stainName}"
 
             ImageProcessor originalPixels
 
@@ -167,19 +166,61 @@ def splitOneTiff(File tiffFile, File orderFolder, List stainNames) {
             // EXTRACT CHANNEL
             // -----------------------------------------
 
-                import ij.plugin.ChannelSplitter
-                
-                // Split the image into individual grayscale channels
-                ImagePlus[] splitChannels = ChannelSplitter.split(image)
-                
-                // Extract the selected channel
-                originalPixels = splitChannels[channelNumber - 1]
-                    .getProcessor()
-                    .duplicate()
+            if (isColourPhoto) {
+
+                int total = image.getWidth() * image.getHeight()
+
+                byte[] r = new byte[total]
+                byte[] g = new byte[total]
+                byte[] b = new byte[total]
+
+                ((ColorProcessor) image.getProcessor()).getRGB(r, g, b)
+
+                originalPixels = new ByteProcessor(
+                    image.getWidth(),
+                    image.getHeight(),
+                    [r, g, b][channelNumber - 1]
+                )
+
+            } else {
+
+                image.setPosition(channelNumber, 1, 1)
+
+                originalPixels = image.getStack()
+                    .getProcessor(
+                        image.getStackIndex(channelNumber, 1, 1)
+                    ).duplicate()
+            }
+
+
+            String suffix = "_" + stainName
+
 
             // -----------------------------------------
-            // SAVE ORIGINAL SPLIT CHANNEL
-            // Original bit depth preserved
+            // CREATE STAIN-SPECIFIC OUTPUT FOLDERS
+            // -----------------------------------------
+
+            File stainFolder = new File(
+                new File(OUTPUT_FOLDER, STAIN_OUTPUT_FOLDER),
+                stainName
+            )
+
+            File originalFolder = new File(
+                stainFolder,
+                ORIGINAL_SUBFOLDER
+            )
+
+            File readyFolder = new File(
+                stainFolder,
+                READY_SUBFOLDER
+            )
+
+            originalFolder.mkdirs()
+            readyFolder.mkdirs()
+
+
+            // -----------------------------------------
+            // SAVE ORIGINAL CHANNEL
             // -----------------------------------------
 
             ImagePlus originalImage = new ImagePlus(
@@ -195,11 +236,6 @@ def splitOneTiff(File tiffFile, File orderFolder, List stainNames) {
             originalImage.getCalibration().pixelHeight = PIXEL_HEIGHT
             originalImage.getCalibration().setUnit(SPATIAL_UNIT)
 
-            File originalFolder = new File(
-                orderFolder,
-                ORIGINAL_SUBFOLDER
-            )
-
             File originalFile = new File(
                 originalFolder,
                 imageName + suffix + "_original.tif"
@@ -214,11 +250,11 @@ def splitOneTiff(File tiffFile, File orderFolder, List stainNames) {
             // CREATE 8-BIT GRAYSCALE WORKING COPY
             // -----------------------------------------
 
+            // Duplicate original pixels so original is not modified
             ImageProcessor workingPixels = originalPixels.duplicate()
 
-            if (!(workingPixels instanceof ByteProcessor)) {
-                workingPixels = workingPixels.convertToByte(true)
-            }
+            // Convert ONLY the working copy to 8-bit
+            workingPixels = workingPixels.convertToByte(true)
 
             ImagePlus readyImage = new ImagePlus(
                 imageName + suffix,
@@ -238,11 +274,6 @@ def splitOneTiff(File tiffFile, File orderFolder, List stainNames) {
             // SAVE READY FOR ANALYSIS
             // -----------------------------------------
 
-            File readyFolder = new File(
-                orderFolder,
-                READY_SUBFOLDER
-            )
-
             File readyFile = new File(
                 readyFolder,
                 imageName + suffix + ".tif"
@@ -250,7 +281,6 @@ def splitOneTiff(File tiffFile, File orderFolder, List stainNames) {
 
             if (saveTiff(readyImage, readyFile)) {
 
-                // Save QuPath annotation as a separate ROI file.
                 if (outline != null) {
 
                     File roiFile = new File(
@@ -263,8 +293,7 @@ def splitOneTiff(File tiffFile, File orderFolder, List stainNames) {
                     ).write(outline)
                 }
 
-                println "      Saved: " + readyFile.getName() +
-                        " (8-bit grayscale)"
+                println "      Saved original and 8-bit working copy."
             }
 
             readyImage.close()
@@ -276,8 +305,7 @@ def splitOneTiff(File tiffFile, File orderFolder, List stainNames) {
 }
 
 
-
-// ---------------- FIND THE QUPATH OUTLINE ----------------
+// ---------------- FIND QUPATH OUTLINE ----------------
 
 def findAnnotationOutline(ImagePlus image, String imageName) {
 
@@ -301,7 +329,6 @@ def findAnnotationOutline(ImagePlus image, String imageName) {
 
     return null
 }
-
 
 
 // ---------------- SHARED HELPERS ----------------
