@@ -115,35 +115,16 @@ def splitOneTiff(File tiffFile) {
         // EXTRACT CHANNEL
         // -----------------------------------------
 
-        if (isColourPhoto) {
-
-            int total = image.getWidth() * image.getHeight()
-
-            byte[] r = new byte[total]
-            byte[] g = new byte[total]
-            byte[] b = new byte[total]
-
-            ((ColorProcessor) image.getProcessor()).getRGB(r, g, b)
-
-            // Extract selected RGB component as grayscale.
-            originalPixels = new ByteProcessor(
-                image.getWidth(),
-                image.getHeight(),
-                [r, g, b][channel.number - 1]
-            )
-
-        } else {
-
-            image.setPosition(channel.number, 1, 1)
-
-            originalPixels = image.getStack()
-                .getProcessor(
-                    image.getStackIndex(channel.number, 1, 1)
-                ).duplicate()
-        }
-
-
-        String suffix = channelSuffix(channel)
+      
+        import ij.plugin.ChannelSplitter
+        
+        // Split the image into individual grayscale channels
+        ImagePlus[] splitChannels = ChannelSplitter.split(image)
+        
+        // Extract the selected channel
+        originalPixels = splitChannels[channelNumber - 1]
+            .getProcessor()
+            .duplicate()
 
 
         // -----------------------------------------
